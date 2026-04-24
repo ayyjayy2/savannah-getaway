@@ -24,8 +24,16 @@ import { FirestoreUser, InviteCode } from '../models/trip.models';
 
 const EMAIL_DOMAIN = '@savannah-getaway.local';
 
+// Accepts plain handles ("kayla") or email-like input ("kayla@gmail.com") —
+// if an '@' is present, only the local part is kept. Also strips characters
+// that would break the synthetic email we hand to Firebase Auth.
+function normalizeUsername(raw: string): string {
+  const localPart = raw.trim().toLowerCase().split('@')[0];
+  return localPart.replace(/[^a-z0-9._-]/g, '');
+}
+
 function toEmail(username: string): string {
-  return `${username.toLowerCase().trim()}${EMAIL_DOMAIN}`;
+  return `${normalizeUsername(username)}${EMAIL_DOMAIN}`;
 }
 
 function randomCode(length = 8): string {
@@ -70,21 +78,25 @@ export class AuthService {
     };
     if (invite.expiresAt < Date.now()) throw new Error('This invite code has expired.');
 
+    // Normalize once so uniqueness check, auth email, and stored username all agree.
+    const normalizedUsername = normalizeUsername(username);
+    if (!normalizedUsername) throw new Error('Please choose a username (letters and numbers).');
+
     // Check username uniqueness
     const usersRef  = collection(this.firestore, 'users');
-    const usernameQ = query(usersRef, where('username', '==', username.toLowerCase().trim()));
+    const usernameQ = query(usersRef, where('username', '==', normalizedUsername));
     const existing  = await getDocs(usernameQ);
     if (!existing.empty) throw new Error('That username is already taken.');
 
     // Create Firebase Auth account
-    const cred = await createUserWithEmailAndPassword(this.auth, toEmail(username), password);
+    const cred = await createUserWithEmailAndPassword(this.auth, toEmail(normalizedUsername), password);
     const uid  = cred.user.uid;
 
     // Write Firestore user profile
     const userDoc: FirestoreUser = {
       uid,
       displayName:  displayName.trim(),
-      username:     username.toLowerCase().trim(),
+      username:     normalizedUsername,
       avatarEmoji,
       color,
       isAdmin:      false,
@@ -122,7 +134,8 @@ export class AuthService {
   }
 
   async updateUsername(uid: string, newUsername: string): Promise<void> {
-    const normalized = newUsername.toLowerCase().trim();
+    const normalized = normalizeUsername(newUsername);
+    if (!normalized) throw new Error('Please choose a username (letters and numbers).');
 
     // Check uniqueness
     const usersRef  = collection(this.firestore, 'users');
